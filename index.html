@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Вход</title>
+<style>
+#gate { position: fixed; inset: 0; background: #0b0d12; color: #e8e8ee; font: 17px system-ui, sans-serif; display: flex; align-items: center; justify-content: center; }
+#gate form { width: min(320px, 84vw); display: grid; gap: 12px; }
+#gate input, #gate button { font: inherit; padding: 12px 14px; border-radius: 8px; border: 1px solid #3a3f4d; background: #161a22; color: inherit; }
+#gate button { background: #24553a; border-color: #35c46a; cursor: pointer; }
+#gate button:disabled { opacity: .6; }
+#say { min-height: 1.4em; color: #ffb454; }
+</style>
+</head>
+<body>
+<div id="gate"><form>
+<label for="word">Пароль</label>
+<input id="word" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false" autofocus>
+<button>Войти</button>
+<div id="say" role="status"></div>
+</form></div>
+<script>
+const SALT = "ARcPJPrtkx7fazoMJo7ymw==", ROUNDS = 600000, LIST = "6otOityuMZzgzKsmFt/9R9I/tIV6Vtu8X3FfUImND0dUUowUgYVe9xJqXfUzrw6rvaCrWm/gGuDFBCeyt0ZmfUG6JW5EHJkrpfyePFD5BBq80Ptc+nXaeZYasLzqvmkoYgVDH2pdFxY28VK7mVrApz1yS+4WZHNeOM/1+s0jNWZsb7PowgbVeSh5rX0yRPp8oTl3sEdOFNBpO9T2FGfPYHANy2xXNsFckUJsPhzEZwLIOSmVFdXlQioYZ5muEb8H9ad13CQ7CuR68XtxYhVjFP1mZ1d96Gino9vDowY1cV40ryQRA27NcKrVsWN+Z0hf8V4TJwXBu9/FTcJqyzLlCzRe+i+ZKRdEDTOzre6aFo7PgdcWXP/LuzL2tZURx9mkdIujZS3EbXeljSqitlGx7cvqtuFswtB6VAo2p8Tk/bOgFjjQ727zpSt5bfT9Kw==";
+const $ = q => document.querySelector(q), say = s => { $("#say").textContent = s; }, bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const TYPES = { wasm: "application/wasm", js: "text/javascript", html: "text/html", png: "image/png" };
+let key, files;
+const open_ = async b => {
+	const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b.subarray(0, 12) }, key, b.subarray(12));
+	return new Response(new Blob([plain]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+};
+const real = window.fetch.bind(window);
+async function take(name) {
+	const r = await real(files[name][0]); if (!r.ok) throw new Error("не загрузился файл, код " + r.status);
+	return open_(new Uint8Array(await r.arrayBuffer()));
+}
+async function start(word) {
+	const raw = await crypto.subtle.importKey("raw", new TextEncoder().encode(word), "PBKDF2", false, ["deriveKey"]);
+	key = await crypto.subtle.deriveKey({ name: "PBKDF2", hash: "SHA-256", salt: bytes(SALT), iterations: ROUNDS }, raw, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+	try { files = JSON.parse(new TextDecoder().decode(await open_(bytes(LIST)))); } catch { return false; }
+	return true;
+}
+async function play() {
+	const done = {}; let n = 0; const names = Object.keys(files);
+	await Promise.all(names.map(async f => { done[f] = await take(f); say(`Загружаю город: ${Math.round(++n / names.length * 100)}%`); }));
+	// игра просит свои файлы обычным fetch: отдаём уже расшифрованные, остальное не трогаем
+	window.fetch = (q, o) => {
+		const f = new URL(typeof q === "string" ? q : q.url ?? q, location.href).pathname.split("/").pop();
+		return f in done ? Promise.resolve(new Response(done[f], { headers: { "Content-Type": TYPES[f.split(".").pop()] || "application/octet-stream", "Content-Length": done[f].byteLength } })) : real(q, o);
+	};
+	const url = f => URL.createObjectURL(new Blob([done[f]], { type: TYPES[f.split(".").pop()] }));
+	if (window.AudioWorklet) { const add = AudioWorklet.prototype.addModule; AudioWorklet.prototype.addModule = function (q, o) { const f = String(q).split("/").pop(); return add.call(this, f in done ? url(f) : q, o); }; }      // звук просит файлы мимо fetch
+	const d = new DOMParser().parseFromString(new TextDecoder().decode(done["index.html"]), "text/html"); document.title = d.title;
+	const code = [...d.querySelectorAll("script")]; code.forEach(s => s.remove()); d.querySelectorAll("img").forEach(i => { const f = i.getAttribute("src"); if (f in done) i.src = url(f); });
+	$("#gate").remove(); document.head.append(...d.querySelectorAll("style")); document.body.append(...d.body.childNodes);
+	for (const s of code) await new Promise((ok, no) => {
+		const e = document.createElement("script"), f = s.getAttribute("src");
+		if (f) { e.src = url(f); e.onload = ok; e.onerror = no; } else e.textContent = s.textContent;
+		document.body.append(e); if (!f) ok();
+	});
+}
+$("form").onsubmit = async e => {
+	e.preventDefault(); const b = $("button"); b.disabled = true; say("Проверяю…");
+	try {
+		if (!await start($("#word").value.trim())) { say("Пароль не подошёл"); b.disabled = false; return; }
+		await play();
+	} catch (x) { console.error(x); if ($("#gate")) { say("Не получилось: " + x.message); b.disabled = false; } }
+};
+</script>
+</body>
+</html>
